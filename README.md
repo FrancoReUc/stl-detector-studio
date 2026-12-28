@@ -42,6 +42,10 @@ plotted below are in `docs/example/results.csv`.
 
 ![Validation mask metrics and training losses per epoch](docs/training_curves.png)
 
+## Web interface
+
+![Local web interface after a finished training job](docs/studio_ui.png)
+
 ## Run
 
 Needs Linux with an NVIDIA GPU (MuJoCo renders through EGL).
