@@ -106,3 +106,7 @@ docs/             images used in this README
 
 AGPL-3.0 (see `LICENSE`), because it builds on
 [Ultralytics](https://github.com/ultralytics/ultralytics) YOLO11.
+
+**Keywords:** synthetic data generation, domain randomization, sim-to-real,
+YOLO11, object detection, instance segmentation, STL, CAD to detector, MuJoCo,
+ONNX, computer vision.
