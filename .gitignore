@@ -1,0 +1,13 @@
+jobs/
+runs/
+*.pt
+*.onnx
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest_tmp/
+.cache/
+*.cache
+.venv/
+venv/
+env/

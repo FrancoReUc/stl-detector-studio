@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STL detector studio</title>
+<style>
+  :root { --ink:#1e1e1e; --paper:#f7f7f5; --card:#fff; --line:#d9d9d4; --blue:#0072b2; --orange:#d55e00; --muted:#666; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink:#eee; --paper:#161616; --card:#202020; --line:#3a3a3a; --blue:#56b4e9; --orange:#e69f00; --muted:#aaa; }
+  }
+  body { margin:0; font:16px/1.5 system-ui, sans-serif; background:var(--paper); color:var(--ink); }
+  main { max-width:860px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  p.sub { margin:0 0 20px; color:var(--muted); }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  #drop { display:block; border:2px dashed var(--line); border-radius:10px; padding:32px; text-align:center; cursor:pointer; }
+  #drop.over, #drop:focus-within { border-color:var(--blue); }
+  #drop input { position:absolute; opacity:0; width:1px; height:1px; }
+  .row { display:flex; flex-wrap:wrap; gap:16px; margin-top:16px; align-items:flex-end; }
+  label.field { display:flex; flex-direction:column; font-size:13px; color:var(--muted); gap:4px; }
+  input[type=text], input[type=number] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px;
+    background:var(--paper); color:var(--ink); width:140px; }
+  button, a.button { font:inherit; padding:8px 18px; border:0; border-radius:6px; background:var(--blue); color:#fff;
+    cursor:pointer; text-decoration:none; display:inline-block; }
+  button:disabled { opacity:.45; cursor:default; }
+  progress { width:100%; height:14px; accent-color:var(--blue); }
+  img { max-width:100%; border-radius:6px; display:block; margin-top:8px; }
+  table { border-collapse:collapse; margin:8px 0 16px; }
+  td { padding:2px 18px 2px 0; }
+  .error { color:var(--orange); }
+</style>
+</head>
+<body>
+<main>
+  <h1>STL detector studio</h1>
+  <p class="sub">Drop a 3D model. It is rendered thousands of times with random pose, lights, colours, occlusion and
+    noise, and a YOLO11 segmentation model learns to find it. Everything runs on this computer.</p>
+
+  <section>
+    <label id="drop"><input type="file" id="file" accept=".stl"><span id="dropText">Drag an STL here, or click to choose</span></label>
+    <div class="row">
+      <label class="field">Object name<input type="text" id="name" placeholder="gear"></label>
+      <label class="field">Training images<input type="number" id="images" value="3000" min="100" max="20000" step="100"></label>
+      <label class="field">Epochs<input type="number" id="epochs" value="30" min="1" max="200"></label>
+      <label><input type="checkbox" id="upright"> Always stands upright</label>
+      <button id="start" disabled>Train</button>
+    </div>
+    <p id="message" class="error" role="alert"></p>
+  </section>
+
+  <section id="run" hidden>
+    <strong id="stage" aria-live="polite"></strong>
+    <progress id="bar" max="1" value="0"></progress>
+  </section>
+
+  <section id="result" hidden>
+    <strong>Model ready</strong>
+    <table id="metrics"></table>
+    <a class="button" id="download">Download ONNX</a>
+    <p class="sub">Scores are on rendered images. Check with real photos before trusting them on a camera.</p>
+    <img id="detections" alt="Detections on validation images">
+  </section>
+
+  <section id="samplesBox" hidden>
+    <strong>Training images and their labels</strong>
+    <img id="samples" alt="Randomized training images with the object outlined">
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let file = null, timer = null;
+
+function choose(chosen) {
+  if (!chosen) return;
+  if (!chosen.name.toLowerCase().endsWith(".stl")) { $("message").textContent = "Only .stl files."; return; }
+  file = chosen;
+  $("message").textContent = "";
+  $("dropText").textContent = chosen.name + " (" + (chosen.size / 1e6).toFixed(1) + " MB)";
+  if (!$("name").value) $("name").value = chosen.name.slice(0, -4).toLowerCase().replace(/[^a-z0-9_]+/g, "_");
+  $("start").disabled = false;
+}
+
+$("file").onchange = e => choose(e.target.files[0]);
+for (const type of ["dragover", "dragenter"]) $("drop").addEventListener(type, e => { e.preventDefault(); $("drop").classList.add("over"); });
+$("drop").addEventListener("dragleave", () => $("drop").classList.remove("over"));
+$("drop").addEventListener("drop", e => { e.preventDefault(); $("drop").classList.remove("over"); choose(e.dataTransfer.files[0]); });
+
+$("start").onclick = async () => {
+  $("start").disabled = true;
+  $("message").textContent = "";
+  $("result").hidden = $("samplesBox").hidden = true;
+  const query = new URLSearchParams({ name: $("name").value, images: $("images").value,
+    epochs: $("epochs").value, upright: $("upright").checked ? "1" : "0" });
+  try {
+    const reply = await fetch("/train?" + query, { method: "POST", headers: { "X-Studio": "1" }, body: file });
+    const answer = await reply.json();
+    if (!reply.ok) throw new Error(answer.error);
+    location.hash = answer.job;
+    follow(answer.job);
+  } catch (error) {
+    $("message").textContent = error.message;
+    $("start").disabled = false;
+  }
+};
+
+function follow(job) {
+  clearInterval(timer);
+  const base = "/jobs/" + job + "/";
+  const labels = { queued: "Starting", rendering: "1/3 Rendering images", training: "2/3 Training",
+    scoring: "3/3 Scoring and exporting", done: "Done", failed: "Failed" };
+  const update = async () => {
+    const reply = await fetch(base + "status.json");
+    if (!reply.ok) return;
+    const status = await reply.json();
+    $("run").hidden = false;
+    $("stage").textContent = labels[status.stage] + (status.stage === "training" && status.epoch
+      ? " (epoch " + status.epoch + " of " + status.epochs + ")" : "");
+    $("bar").value = status.progress;
+    if (status.samples) {
+      $("samplesBox").hidden = false;
+      if (!$("samples").src.includes(job)) $("samples").src = base + "samples.jpg";
+    }
+    if (status.stage === "done") {
+      $("result").hidden = false;
+      $("metrics").innerHTML = "";
+      for (const [key, value] of Object.entries(status.metrics)) {
+        const row = $("metrics").insertRow();
+        row.insertCell().textContent = key;
+        row.insertCell().textContent = value;
+      }
+      $("download").href = base + status.name + ".onnx";
+      $("detections").src = base + "detections.jpg";
+    }
+    if (status.stage === "failed") $("message").textContent = status.error;
+    if (status.stage === "done" || status.stage === "failed") {
+      clearInterval(timer);
+      $("start").disabled = !file;
+    }
+  };
+  update();
+  timer = setInterval(update, 1500);
+}
+
+if (/^#[0-9a-f]{12}$/.test(location.hash)) follow(location.hash.slice(1));
+</script>
+</body>
+</html>
